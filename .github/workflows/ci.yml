@@ -4,13 +4,20 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, closed]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-gate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   checks:
+    # A closed pull request only cancels its in-flight queue-draft run; no job runs on a pull request head.
+    if: github.event_name != 'pull_request' || (github.event.action != 'closed' && startsWith(github.head_ref, 'mergify/merge-queue/'))
     uses: systemfsoftware/systemfsoftware/.github/workflows/reusable-ci.yml@main
     with:
       commitlint: true

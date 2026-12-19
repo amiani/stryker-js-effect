@@ -31,8 +31,8 @@ The dev shell (`nix develop`, or direnv) provides Node, pnpm, dprint, gritlint a
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm check:ci        # what CI runs: format, conventions, then build, api:check, lint, typecheck and test of what changed since origin/main
-pnpm check:full      # the same over every package, as CI runs on main
+pnpm check:ci        # local gate before opening a pull request: format, conventions, then build, api:check, lint, typecheck and test of what changed since origin/main
+pnpm check:full      # the same over every package, as the merge queue and main run
 pnpm exec turbo run test --filter <package>   # one package's suite, after building what it depends on
 pnpm --filter <package> api:update            # regenerate etc/*.api.md after a change to a published surface
 pnpm format          # dprint fmt
@@ -64,6 +64,6 @@ This repository is public. Nothing from a private repository enters it: no priva
 
 ## CI
 
-- `ci.yml` calls the organization's shared CI workflow; its `check` job runs `pnpm check:ci` on a pull request and `pnpm check:full` on main, and is the required status check. Renaming or splitting that job renames the required check in the same change.
+- `ci.yml` calls the organization's shared CI workflow; its `checks / check` job runs `pnpm check:full` on a Mergify queue draft (`mergify/merge-queue/*`) and on a push to main, and is the required status check. A pull request head runs no checks: review alone admits a pull request to the queue, whose draft must pass `check` before merge. Renaming or splitting that job renames the required check in the same change.
 - The e2e and mutation lanes each run in their own workflow and never inside `check`: they need KVM, a collector or a released CLI that `check` does not have.
 - What a CI job may check follows the ci-workflows pack.
