@@ -1,5 +1,4 @@
 import { SpanTaxonomy } from '@systemfsoftware/stryker-js-cli-contract'
-import { Boolean } from 'effect'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
@@ -73,13 +72,16 @@ export class ProjectFiles extends Context.Service<ProjectFiles, ProjectFilesShap
         directory: string,
         file: ProjectFile,
         basePath: string,
+        write: (file: ProjectFile, targetFileName: string) => Effect.Effect<void, PlatformError>,
       ) {
         const targetFileName = pathService.join(directory, pathService.relative(basePath, file.name))
         yield* fs.makeDirectory(pathService.dirname(targetFileName), { recursive: true })
-        const content = yield* read(file)
-        yield* fs.writeFileString(targetFileName, content)
+        yield* write(file, targetFileName)
         return targetFileName
       })
+      const writeCurrent = (file: ProjectFile, targetFileName: string) =>
+        Effect.flatMap(read(file), (content) => fs.writeFileString(targetFileName, content))
+      const copyFromDisk = (file: ProjectFile, targetFileName: string) => fs.copyFile(file.name, targetFileName)
 
       return ProjectFiles.of({
         read,
@@ -101,31 +103,32 @@ export class ProjectFiles extends Context.Service<ProjectFiles, ProjectFilesShap
               ),
             ),
           ),
-        writeAllInPlace: (files, target) =>
-          collect(
-            Stream.fromIterable(files).pipe(
-              Stream.mapEffect(
-                ([name, file]) =>
-                  Boolean.match(changed(file), {
-                    onFalse: () => Effect.succeed<PathPair>([name, name]),
-                    onTrue: () =>
-                      writeInto(target.backupDirectory, file, target.basePath).pipe(
-                        Effect.tap(() => Effect.logDebug('Stored backup file')),
-                        Effect.andThen(overwriteInPlace(file)),
-                        Effect.map((): PathPair => [name, name]),
-                      ),
-                  }),
-                { concurrency: CONCURRENCY },
-              ),
+        writeAllInPlace: Effect.fnUntraced(function*(files, target) {
+          const entries = [...files]
+          const overwritten = Stream.fromIterable(entries.map(([, file]) => file).filter(changed))
+          yield* overwritten.pipe(
+            Stream.mapEffect(
+              (file) =>
+                writeInto(target.backupDirectory, file, target.basePath, copyFromDisk).pipe(
+                  Effect.andThen(Effect.logDebug('Stored backup file')),
+                ),
+              { concurrency: CONCURRENCY },
             ),
-          ),
+            Stream.runDrain,
+          )
+          yield* overwritten.pipe(
+            Stream.mapEffect(overwriteInPlace, { concurrency: CONCURRENCY }),
+            Stream.runDrain,
+          )
+          return entries.map(([name]): PathPair => [name, name])
+        }),
         writeAllToSandbox: (files, target) =>
           collect(
             Stream.fromIterable(files).pipe(
               Stream.mapEffect(
                 ([name, file]) =>
                   Effect.map(
-                    writeInto(target.workingDirectory, file, target.basePath),
+                    writeInto(target.workingDirectory, file, target.basePath, writeCurrent),
                     (targetFileName): PathPair => [name, targetFileName],
                   ),
                 { concurrency: CONCURRENCY },
