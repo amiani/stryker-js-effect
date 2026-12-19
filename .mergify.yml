@@ -1,5 +1,4 @@
 # Mergify: policy lives in systemfsoftware/.github (.mergify.yml). This file only names this repo's CI checks.
-# `checks / check` is the one job of ci.yml; a docs-only pull request runs it too, without Nix.
 extends: .github
 queue_rules:
   - name: subtree
@@ -10,7 +9,6 @@ queue_rules:
           - approved-reviews-by = ryanleecode
       - 'commits[*].commit_message ~= (?ms)\A(?=.*^git-subtree-dir: \S+$)(?=.*^git-subtree-split: [0-9a-f]{40}$)'
       - -linear-history
-      - check-success = checks / check
     merge_conditions:
       - check-success = checks / check
   - name: default
@@ -19,7 +17,6 @@ queue_rules:
       - or:
           - check-success = harness / review-gate
           - approved-reviews-by = ryanleecode
-      - check-success = checks / check
       - '-commits[*].commit_message ~= (?m)^git-subtree-dir: \S+$'
       - not:
           and:

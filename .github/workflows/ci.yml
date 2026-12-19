@@ -1,8 +1,5 @@
 name: CI
 
-# One job, from the organization's shared CI workflow. A pull request runs `pnpm check:ci`, the checks of what it
-# affects; a push to main runs `pnpm check:full`, every check of every package. The squash-message lint and the
-# change-intent check are steps of the same job. A failing check prints the command that reproduces it locally.
 on:
   push:
     branches: [main]
