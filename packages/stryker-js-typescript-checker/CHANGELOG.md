@@ -1,5 +1,9 @@
 # @systemfsoftware/stryker-js-typescript-checker
 
+## 10.0.5
+
+Run the TypeScript compiler through Node so equivalent mutants can be identified on Windows.
+
 ## 10.0.4
 
 Development type definitions now target Node.js 26.
