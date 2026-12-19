@@ -30,7 +30,6 @@ const rules = {
   'no-array-constructor': 'error',
   'unicorn/prefer-node-protocol': 'error',
   'unicorn/no-array-for-each': 'error',
-  'import/no-cycle': 'error',
   'promise/param-names': 'error',
   'vitest/no-focused-tests': 'error',
   'vitest/no-conditional-expect': 'error',

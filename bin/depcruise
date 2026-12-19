@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+TOOL="depcruise"
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SELF="$ROOT/bin/$TOOL"
+
+while IFS= read -r candidate; do
+  [ "$candidate" = "$SELF" ] && continue
+  exec "$candidate" "$@"
+done < <(type -aP "$TOOL" || true)
+
+if command -v nix >/dev/null 2>&1; then
+  exec nix run --no-write-lock-file "$ROOT#$TOOL" -- "$@"
+fi
+
+echo "error: no $TOOL on PATH and no nix to build it from $ROOT/flake.nix" >&2
+echo "enter the dev shell (nix develop), or install nix" >&2
+exit 1

@@ -9,13 +9,14 @@
     };
     gritlint.url = "github:systemfsoftware/gritlint";
     dprint.url = "github:systemfsoftware/dprint";
+    dependency-cruiser.url = "github:systemfsoftware/dependency-cruiser";
     pnpm-release-management = {
       url = "github:systemfsoftware/pnpm-release-management";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
 
-  outputs = { nixpkgs, comment-checker, gritlint, dprint, pnpm-release-management, ... }:
+  outputs = { nixpkgs, comment-checker, gritlint, dprint, dependency-cruiser, pnpm-release-management, ... }:
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forEachSystem = fn: nixpkgs.lib.genAttrs systems (system: fn nixpkgs.legacyPackages.${system});
@@ -31,6 +32,7 @@
               dprint.packages.${system}.default
               comment-checker.packages.${system}.comment-checker
               gritlint.packages.${system}.gritlint-unwrapped
+              dependency-cruiser.packages.${system}.dependency-cruiser
               pkgs.nodejs_26
               pkgs.deno
               pkgs.process-compose
