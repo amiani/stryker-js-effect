@@ -148,6 +148,25 @@ const relatedFilesOf = <A>(
       ),
   })
 
+const testModuleIds = (ids: readonly string[], projectRoot: string, pathService: Path.Path) =>
+  ids.map((id) => pathService.resolve(projectRoot, fromTestId(id).file).replaceAll(pathService.sep, '/'))
+
+const testFilePriority = (
+  filterFiles: readonly string[],
+  priorKillerTestIds: readonly string[] | undefined,
+  projectRoot: string,
+  pathService: Path.Path,
+): readonly string[] =>
+  filterFiles.length > 0
+    ? []
+    : Option.getOrElse(
+      Option.map(
+        Option.fromNullishOr(priorKillerTestIds),
+        (ids) => testModuleIds(ids, projectRoot, pathService),
+      ),
+      () => [],
+    )
+
 /** A run limited to specific test ids starts exactly those files under a name pattern. */
 const testIdPlan = (
   testIds: readonly string[] | undefined,
@@ -158,18 +177,29 @@ const testIdPlan = (
     Option.filter(Option.fromNullishOr(testIds), (ids) => ids.length > 0),
     (ids) => ({
       testNamePattern: new RegExp(ids.map((id) => RegExp.escape(fromTestId(id).name)).join('|')),
-      testFiles: ids.map((id) => pathService.resolve(projectRoot, fromTestId(id).file)),
+      testFiles: testModuleIds(ids, projectRoot, pathService),
     }),
   )
 
 const runFilterPlan = (filter: RunFilter, projectRoot: string, pathService: Path.Path) => {
   const plan = testIdPlan(filter.testIds, projectRoot, pathService)
+  const testFiles = Option.match(plan, {
+    onNone: () =>
+      Option.getOrUndefined(
+        Option.map(Option.fromNullishOr(filter.testFiles), (files) =>
+          files.map((file) => file.replaceAll(pathService.sep, '/'))),
+      ),
+    onSome: (value) => value.testFiles,
+  })
   return {
     testNamePattern: Option.getOrUndefined(Option.map(plan, (value) => value.testNamePattern)),
-    testFiles: Option.match(plan, {
-      onNone: () => Option.getOrUndefined(Option.map(Option.fromNullishOr(filter.testFiles), (files) => [...files])),
-      onSome: (value) => value.testFiles,
-    }),
+    testFiles,
+    priority: testFilePriority(
+      Option.getOrElse(Option.fromNullishOr(testFiles), () => []),
+      filter.priorKillerTestIds,
+      projectRoot,
+      pathService,
+    ),
   }
 }
 
@@ -301,17 +331,7 @@ export const make = Effect.fn(SpanTaxonomy.Spans.vitestRunnerMake.name)(function
     const filterFiles = Option.getOrElse(Option.fromNullishOr(plan.testFiles), () => [])
     testFileOrder.current = {
       order: filterFiles,
-      priority: Boolean.match(filterFiles.length > 0, {
-        onTrue: () => [],
-        onFalse: () =>
-          Option.getOrElse(
-            Option.map(
-              Option.fromNullishOr(filter.priorKillerTestIds),
-              (ids) => ids.map((id) => pathService.resolve(projectRoot, fromTestId(id).file)),
-            ),
-            () => [],
-          ),
-      }),
+      priority: plan.priority,
     }
     yield* applyRunFilter(self, { related, testNamePattern: plan.testNamePattern })
     yield* start(self, plan.testFiles).pipe(
@@ -484,3 +504,94 @@ export const make = Effect.fn(SpanTaxonomy.Spans.vitestRunnerMake.name)(function
     dispose: session.close,
   })
 })
+
+if (import.meta.vitest !== void 0) {
+  const { it } = await import('@systemfsoftware/vitest')
+  const { NodePath } = await import('@effect/platform-node')
+  const windowsPath = Effect.runSync(Effect.provide(Path.Path, NodePath.layerWin32))
+
+  type PathSpelling = {
+    readonly rootCase: boolean
+    readonly fileCase: boolean
+    readonly rootSeparator: string
+    readonly fileSeparator: string
+    readonly segments: ReadonlyArray<number>
+    readonly fileIndex: number
+  }
+  type FilterSpelling = PathSpelling & { readonly name: string }
+
+  const PathSpellingSchema = {
+    rootCase: S.Boolean,
+    fileCase: S.Boolean,
+    rootSeparator: S.Literals(['\\', '/']),
+    fileSeparator: S.Literals(['\\', '/']),
+    segments: S.NonEmptyArray(S.Int),
+    fileIndex: S.Int,
+  }
+  const FilterSpellingSchema = { ...PathSpellingSchema, name: S.String }
+
+  const directoriesOf = (values: ReadonlyArray<number>): ReadonlyArray<string> =>
+    values.map((value, index) => `d${index}_${value}`)
+
+  const relativeFileOf = (index: number): string => `src/math_${index}.test.ts`
+
+  const rootOf = (spelling: PathSpelling): string =>
+    `${spelling.rootCase ? 'C' : 'c'}:${
+      directoriesOf(spelling.segments).map((dir) => `${spelling.rootSeparator}${dir}`).join('')
+    }`
+
+  const nativeFileOf = (spelling: PathSpelling): string =>
+    `${spelling.fileCase ? 'C' : 'c'}:${
+      directoriesOf(spelling.segments).map((dir) => `${spelling.fileSeparator}${dir}`).join('')
+    }${spelling.fileSeparator}${relativeFileOf(spelling.fileIndex).replaceAll('/', spelling.fileSeparator)}`
+
+  const moduleIdOf = (spelling: FilterSpelling): string =>
+    `${spelling.rootCase ? 'C' : 'c'}:/${directoriesOf(spelling.segments).join('/')}/${
+      relativeFileOf(spelling.fileIndex)
+    }`
+
+  const oneModule = (files: readonly string[] | undefined): files is readonly [string] =>
+    files !== undefined && files.length === 1
+
+  const singleModuleIs = (files: readonly string[] | undefined, expected: string): boolean =>
+    oneModule(files) && files[0] === expected
+
+  const priorityIs = (priority: readonly string[], expected: string): boolean =>
+    priority.length === 1 && priority[0] === expected
+
+  it.prop(
+    '∀f_RunFilter_≡WindowsTestFileModuleId',
+    { of: PathSpellingSchema, subject: runFilterPlan },
+    (subject, spelling) => {
+      const plan = subject({ testFiles: [nativeFileOf(spelling)] }, rootOf(spelling), windowsPath)
+      return singleModuleIs(plan.testFiles, nativeFileOf(spelling).replaceAll('\\', '/')) &&
+        plan.priority.length === 0
+    },
+  )
+
+  it.prop(
+    '∀f_RunFilter_≡WindowsTestIdModuleId',
+    { of: FilterSpellingSchema, subject: runFilterPlan },
+    (subject, spelling) => {
+      const plan = subject(
+        { testIds: [`${relativeFileOf(spelling.fileIndex)}#suite#${spelling.name}`] },
+        rootOf(spelling),
+        windowsPath,
+      )
+      return singleModuleIs(plan.testFiles, moduleIdOf(spelling)) && plan.priority.length === 0
+    },
+  )
+
+  it.prop(
+    '∀f_RunFilter_≡PriorKillerModuleIds',
+    { of: FilterSpellingSchema, subject: runFilterPlan },
+    (subject, spelling) => {
+      const plan = subject(
+        { priorKillerTestIds: [`${relativeFileOf(spelling.fileIndex)}#suite#${spelling.name}`] },
+        rootOf(spelling),
+        windowsPath,
+      )
+      return plan.testFiles === undefined && priorityIs(plan.priority, moduleIdOf(spelling))
+    },
+  )
+}
