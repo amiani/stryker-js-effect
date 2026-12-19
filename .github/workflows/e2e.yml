@@ -42,7 +42,7 @@ jobs:
         with:
           node-version: 26
           cache: pnpm
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
         with:
           extra_nix_config: |
             extra-substituters = https://nix.systemfsoftware.com
