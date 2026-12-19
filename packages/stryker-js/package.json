@@ -53,7 +53,7 @@
   "devDependencies": {
     "@effect/tsgo": "catalog:",
     "@microsoft/api-extractor": "catalog:",
-    "@oxc-parser/binding-wasm32-wasi": "catalog:",
+    "@oxc-parser/binding-wasm32-wasip1": "catalog:",
     "@std/jsonc": "catalog:",
     "@systemfsoftware/arethetypeswrong-cli": "catalog:",
     "@systemfsoftware/differential-spec": "catalog:",
@@ -142,8 +142,8 @@
     "./package.json": "./package.json"
   },
   "inlinedDependencies": {
-    "@eslint-community/regexpp": "4.12.2",
+    "@eslint-community/regexpp": "4.12.4",
     "@jsr/std__jsonc": "1.0.3",
-    "oxc-parser": "0.150.0"
+    "oxc-parser": "0.162.0"
   }
 }

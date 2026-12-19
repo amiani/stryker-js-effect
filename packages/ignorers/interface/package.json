@@ -73,6 +73,6 @@
     }
   },
   "inlinedDependencies": {
-    "@oxc-project/types": "0.150.0"
+    "@oxc-project/types": "0.162.0"
   }
 }

@@ -641,7 +641,7 @@ const variableDeclarationDeclaresOr = (node: Node | null | undefined, name: stri
 
 const moduleDeclarationDeclares = (declaration: TSModuleDeclaration, name: string): boolean =>
   Bool.and(
-    declaration.body !== null,
+    declaration.body !== undefined,
     Option.exists(identifierText(declaration.id), (text) => text === name),
   )
 

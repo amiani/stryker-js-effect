@@ -2,19 +2,19 @@ import { sourceExports } from '@systemfsoftware/tsdown-config'
 import { readFileSync } from 'node:fs'
 import { defineConfig } from 'tsdown'
 
-import wasiManifest from '@oxc-parser/binding-wasm32-wasi/package.json' with { type: 'json' }
+import wasiManifest from '@oxc-parser/binding-wasm32-wasip1/package.json' with { type: 'json' }
 import parserManifest from 'oxc-parser/package.json' with { type: 'json' }
 
 if (parserManifest.version !== wasiManifest.version) {
   throw new Error(
-    `oxc-parser@${parserManifest.version} is aliased to @oxc-parser/binding-wasm32-wasi@${wasiManifest.version}; the parser binds its own version's WebAssembly ABI, so the two must match exactly.`,
+    `oxc-parser@${parserManifest.version} is aliased to @oxc-parser/binding-wasm32-wasip1@${wasiManifest.version}; the parser binds its own version's WebAssembly ABI, so the two must match exactly.`,
   )
 }
 
 const resolvePath = (specifier: string): string => new URL(import.meta.resolve(specifier)).pathname
 
 const parserEntry = resolvePath('oxc-parser/src-js/wasm.js')
-const wasiModule = resolvePath('@oxc-parser/binding-wasm32-wasi/parser.wasm32-wasi.wasm')
+const wasiModule = resolvePath('@oxc-parser/binding-wasm32-wasip1/wasm')
 const htmlReporterClientBundle = resolvePath('mutation-testing-elements/dist/mutation-test-elements.js')
 
 const shared = {
@@ -62,7 +62,7 @@ export default defineConfig([
     platform: 'node',
     shims: true,
     alias: { 'oxc-parser': parserEntry },
-    copy: [{ from: wasiModule, rename: 'parser.wasm32-wasi.wasm' }],
+    copy: [{ from: wasiModule, rename: 'parser.wasm32-wasip1.wasm' }],
     deps: { alwaysBundle: [/./], onlyImport: [/^node:/], onlyBundle: false },
   },
 ])

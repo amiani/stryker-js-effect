@@ -94,9 +94,9 @@
     "@effect/opentelemetry": "4.1.2",
     "@effect/platform-node": "4.1.2",
     "@effect/platform-node-shared": "4.1.2",
-    "@eslint-community/regexpp": "4.12.2",
+    "@eslint-community/regexpp": "4.12.4",
     "@jsr/std__jsonc": "1.0.3",
-    "@noble/hashes": "2.4.0",
+    "@noble/hashes": "2.5.0",
     "@opentelemetry/api": "1.9.1",
     "@opentelemetry/api-logs": "0.222.0",
     "@opentelemetry/context-async-hooks": "2.11.0",
@@ -113,7 +113,7 @@
     "@opentelemetry/semantic-conventions": "1.43.0",
     "@systemfsoftware/effect-cell-types": "12.2.0",
     "effect": "4.1.2",
-    "oxc-parser": "0.150.0"
+    "oxc-parser": "0.162.0"
   },
   "publishConfig": {
     "access": "public",

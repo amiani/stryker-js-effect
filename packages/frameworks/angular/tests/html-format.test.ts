@@ -156,7 +156,7 @@ const failedTypeCheckFree = (content: string): string => {
 const slicesOf = (document: EmbeddedDocument): readonly string[] =>
   document.regions.map((region) => document.rawContent.slice(region.start, region.end))
 
-const installedParserVersion = '10.12.0'
+const installedParserVersion = '10.13.0'
 
 describe('the Angular framework plugin', () => {
   it('publishes one Framework contribution claiming the html template format', function*({ expect }) {
