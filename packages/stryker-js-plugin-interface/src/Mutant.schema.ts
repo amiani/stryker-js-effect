@@ -5,7 +5,6 @@ import type * as Opt from 'effect/Option'
 import * as S from 'effect/Schema'
 import * as SGetter from 'effect/SchemaGetter'
 
-import { ignoreStatusReasonText } from './ignore-rule.schema.js'
 import { Location } from './Location.schema.js'
 
 export const MutantStatusSchema = S.Literals([
@@ -79,14 +78,6 @@ export const Subsumed = S.TaggedStruct('Subsumed', {
   dominators: S.NonEmptyArray(MutantId),
 })
 export type Subsumed = typeof Subsumed.Type
-
-export const subsumedStatusReason = (subsumed: Subsumed): string =>
-  ignoreStatusReasonText({
-    code: 'redundant-relational',
-    detail: `subsumed by ${subsumed.dominators[0]} (${subsumed.rule}): every test that kills ${
-      subsumed.dominators[0]
-    } kills this mutant, so act on ${subsumed.dominators[0]}, or set mutator.mutantSetPolicy 'full' to run it`,
-  })
 
 /**
  * Why a subsumed mutant ran after all: none of its dominators ran, and each
@@ -311,25 +302,6 @@ export type MutantTestPlan = TestPlan
 
 const acceptsMutatorName = (value: string): boolean => S.is(MutatorName)(value)
 
-const isKebabSegment = (segment: string): boolean => /^[a-z0-9]+$/.test(segment)
-const startsWithLowerLetter = (value: string): boolean => /^[a-z]/.test(value)
-
-const isKebabNamespace = (namespace: string): boolean =>
-  startsWithLowerLetter(namespace) && namespace.split('-').every(isKebabSegment)
-
-const isPascalCase = (name: string): boolean => /^[A-Z]/.test(name) && /^[A-Za-z0-9]*$/.test(name.slice(1))
-
-const namespacePartOf = (parts: ReadonlyArray<string>): string => parts[0] ?? ''
-const namePartOf = (parts: ReadonlyArray<string>): string => parts[1] ?? ''
-
-const namespacedPartsReadAsName = (parts: ReadonlyArray<string>): boolean =>
-  isKebabNamespace(namespacePartOf(parts)) && isPascalCase(namePartOf(parts))
-
-const readsAsMutatorName = (value: string): boolean => {
-  const parts = value.split('/')
-  return parts.length === 2 ? namespacedPartsReadAsName(parts) : isPascalCase(value)
-}
-
 const namedStatusSubsets: ReadonlyArray<ReadonlyArray<string>> = [
   SurvivorStatusSchema.literals,
   RememberedStatusSchema.literals,
@@ -356,11 +328,12 @@ if (import.meta.vitest !== void 0) {
     'a-b/Cd',
   ]
   const withBoundaries = (drawn: string): ReadonlyArray<string> => Arr.prepend(boundaryNames, drawn)
+  const providerGrammar = /^(?:[a-z][a-z0-9]*(?:-[a-z0-9]+)*\/)?[A-Z][A-Za-z0-9]*$/u
 
   it.prop(
     '∀n_MutatorNameRefusal_≡ProviderGrammar',
     { of: [S.String], subject: acceptsMutatorName },
-    (subject, [drawn]) => Arr.every(withBoundaries(drawn), (value) => subject(value) === readsAsMutatorName(value)),
+    (subject, [drawn]) => Arr.every(withBoundaries(drawn), (value) => subject(value) === providerGrammar.test(value)),
   )
 
   const boundaryIds: ReadonlyArray<string> = [
@@ -469,7 +442,14 @@ if (import.meta.vitest !== void 0) {
   // A constant impostor answers not-decided for the present case too, so it fails here.
   it.prop(
     '∀m_OwnEligibility_≡OwnUnlessAbsentIsNotDecided',
-    { of: [Mutant, S.Boolean], subject: eligibilityOf },
+    {
+      of: [Mutant, S.Boolean],
+      subject: eligibilityOf,
+      cover: {
+        absent: [(_mutant, absent) => typeof absent === 'boolean' && absent, 0.05],
+        present: [(_mutant, absent) => typeof absent === 'boolean' && !absent, 0.05],
+      },
+    },
     (subject, [mutant, absent]) => {
       const { decoded, constructed } = subject(mutant, absent)
       return absent ? agreesWhenAbsent(decoded, constructed) : agreesWhenPresent(mutant, decoded, constructed)

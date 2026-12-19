@@ -31,7 +31,7 @@
     "lgtm:up": "process-compose up --tui=false --detached --keep-project && timeout 180 process-compose project is-ready --wait",
     "lint": "turbo --concurrency=${TURBO_CONCURRENCY:-100%} lint",
     "lint:conventions": "./bin/gritlint check",
-    "lint:depcruise": "./bin/depcruise --config .dependency-cruiser.cjs --ignore-known --output-type err packages test && ./bin/depcruise --config .dependency-cruiser.cjs --ignore-known --output-type json packages test | ./scripts/depcruise-coverage.ts && ./scripts/depcruise-probes.ts",
+    "lint:depcruise": "./bin/depcruise --config .dependency-cruiser.cjs --output-type err packages test && ./bin/depcruise --config .dependency-cruiser.cjs --output-type json packages test | ./scripts/depcruise-coverage.ts && ./scripts/depcruise-probes.ts",
     "precommit": "pnpm exec lint-staged --no-revert --config .lintstagedrc.js",
     "prepare": "concurrently \"husky\" \"effect-tsgo patch --oxlint --no-typescript\"",
     "test": "turbo --concurrency=${TURBO_CONCURRENCY:-100%} test",

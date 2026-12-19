@@ -56,7 +56,6 @@ export {
   RunOptionsFields,
   SettledStatusSchema,
   Subsumed,
-  subsumedStatusReason,
   Subsumption,
   subsumptionMatchesStatus,
   SurvivorStatusSchema,
@@ -78,3 +77,4 @@ export type {
   SurvivorStatus,
 } from '../Mutant.schema.js'
 export { duplicatedValue } from '../MutatorCatalog.schema.js'
+export { subsumedStatusReason } from '../subsumed-status-reason.js'

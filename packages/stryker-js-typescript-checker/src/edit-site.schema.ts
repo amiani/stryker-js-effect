@@ -2,7 +2,6 @@ import * as Arr from 'effect/Array'
 import * as Boolean from 'effect/Boolean'
 import { dual } from 'effect/Function'
 import * as Option from 'effect/Option'
-import * as Result from 'effect/Result'
 import * as S from 'effect/Schema'
 import type {
   CallExpression,
@@ -211,9 +210,6 @@ if (import.meta.vitest !== void 0) {
   const { it } = await import('@systemfsoftware/vitest')
   const { API } = await import('typescript/unstable/sync')
   const { createVirtualFileSystem } = await import('typescript/unstable/fs')
-  const { admitImporterShortcut } = await import('./admit-importer-shortcut.workflow.js')
-  const { DecideImporterShortcutCommand } = await import('./CheckerCommands.schema.js')
-  const { ShortcutTaken } = await import('./ImporterShortcut.schema.js')
 
   const TSCONFIG = '/law/tsconfig.json'
   const SITE = '/law/site.ts'
@@ -254,13 +250,15 @@ if (import.meta.vitest !== void 0) {
     readFile(SITE, text, read)
 
   const isPlacedSpan = (start: number, length: number): boolean => Boolean.and(start >= 0, length >= 0)
+  const spansWithBoundaries = (start: number, length: number) =>
+    [[start, length], [-1, length], [start, -1], [0, 0]] as const
 
   it.prop(
     '∀e_EditSpanRefusal_≡ANegativeStartOrLength',
     { of: [S.Int, S.Int], subject: accepts },
     (subject, [start, length]) =>
       Arr.every(
-        [[start, length], [-1, length], [start, -1], [0, 0]] as const,
+        spansWithBoundaries(start, length),
         ([s, l]) => subject.editSpan({ start: s, length: l }) === isPlacedSpan(s, l),
       ),
   )
@@ -288,17 +286,6 @@ if (import.meta.vitest !== void 0) {
           ),
       ),
   )
-
-  const admits = (facts: EditSiteFacts): boolean =>
-    Result.match(
-      admitImporterShortcut(
-        DecideImporterShortcutCommand.make({ original: facts, mutated: facts, compiledElsewhere: false }),
-      ),
-      {
-        onFailure: () => false,
-        onSuccess: S.is(ShortcutTaken),
-      },
-    )
 
   const SHAPES = {
     function: { header: 'export function f(x: number): number ', tail: '\n' },
@@ -335,36 +322,6 @@ if (import.meta.vitest !== void 0) {
     end: site.bodyStart + Math.max(from, to),
   })
 
-  it.prop(
-    '∀s_EditSiteFactsOf_≡AdmittedOnlyWhenTheSpanStopsBeforeTheClosingBrace',
-    { of: [Shape, Offset, Offset], subject: editSiteFactsOf, runs: 40 },
-    (subject, [shape, from, to]) => {
-      const site = siteOf(shape, 0)
-      const span = spanOf(site, from, to)
-      return Option.exists(
-        readSite(site.text, (sourceFile) => admits(subject(sourceFile, span, false))),
-        (admitted) => admitted === (span.end <= site.closingBrace),
-      )
-    },
-  )
-
-  it.prop(
-    '∀w_EditSiteFactsOf_≡WideningNeverTurnsARefusalIntoAnAdmit',
-    { of: [Shape, Offset, Offset, Offset, Offset], subject: editSiteFactsOf, runs: 40 },
-    (subject, [shape, from, to, before, after]) => {
-      const site = siteOf(shape, 0)
-      const narrow = spanOf(site, from, to)
-      const wide = { start: Math.max(0, narrow.start - before), end: Math.min(site.text.length, narrow.end + after) }
-      return Option.exists(
-        readSite(site.text, (sourceFile) => ({
-          narrow: admits(subject(sourceFile, narrow, false)),
-          wide: admits(subject(sourceFile, wide, false)),
-        })),
-        (admitted) => Boolean.or(Boolean.not(admitted.wide), admitted.narrow),
-      )
-    },
-  )
-
   const childrenOf = (node: Node): ReadonlyArray<Node> => {
     const children: Array<Node> = []
     node.forEachChild((child) => {
@@ -384,7 +341,6 @@ if (import.meta.vitest !== void 0) {
     {
       of: [Shape, Offset, Offset, S.Int.check(S.isBetween({ minimum: 0, maximum: 12 }))],
       subject: scanOf,
-      runs: 20,
     },
     (subject, [shape, from, to, later]) => {
       const site = siteOf(shape, later)

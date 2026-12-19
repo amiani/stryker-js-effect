@@ -1,11 +1,17 @@
 import { describe } from '@systemfsoftware/vitest'
 import * as Arbitrary from 'effect/Arbitrary'
+import * as Arr from 'effect/Array'
+import * as Boolean from 'effect/Boolean'
+import * as Option from 'effect/Option'
 import * as Result from 'effect/Result'
 import * as S from 'effect/Schema'
+import type { SourceFile } from 'typescript/unstable/ast'
+import { createVirtualFileSystem } from 'typescript/unstable/fs'
+import { API } from 'typescript/unstable/sync'
 
 import { admitImporterShortcut } from '../admit-importer-shortcut.workflow.js'
 import { DecideImporterShortcutCommand } from '../CheckerCommands.schema.js'
-import type { EditSiteFacts, FunctionLikeFacts } from '../edit-site.schema.js'
+import { type EditSiteFacts, editSiteFactsOf, type FunctionLikeFacts, type Span } from '../edit-site.schema.js'
 import {
   type ImporterShortcutDecision,
   ImportersRechecked,
@@ -87,13 +93,6 @@ const mutatedSite = (
   ...overrides,
 })
 
-const shortcutCommand = (knobs: Knobs): DecideImporterShortcutCommand =>
-  DecideImporterShortcutCommand.make({
-    compiledElsewhere: false,
-    original: originalSite(knobs, [outerOf(knobs, BODY_END)]),
-    mutated: mutatedSite(knobs, [outerOf(knobs, BODY_END + knobs.delta)]),
-  })
-
 const outsideBodyCommand = (knobs: Knobs): DecideImporterShortcutCommand =>
   DecideImporterShortcutCommand.make({
     compiledElsewhere: false,
@@ -158,16 +157,6 @@ const mutatedSyntaxCommand = (knobs: Knobs): DecideImporterShortcutCommand =>
   })
 
 const BODY_ENDS = ['before-last-character', 'on-last-character'] as const
-type BodyEnd = typeof BODY_ENDS[number]
-
-const spanAtBodyEndCommand = (knobs: Knobs, bodyEnd: BodyEnd, blockBody: boolean): DecideImporterShortcutCommand => {
-  const end = bodyEnd === 'on-last-character' ? SPAN_END : SPAN_END + 1
-  return DecideImporterShortcutCommand.make({
-    compiledElsewhere: false,
-    original: originalSite(knobs, [factsAt(knobs, 0, BODY_START, end, true, knobs.header, blockBody)]),
-    mutated: mutatedSite(knobs, [factsAt(knobs, 0, BODY_START, end + knobs.delta, true, knobs.header, blockBody)]),
-  })
-}
 
 const unmatchedMutatedCommand = (knobs: Knobs): DecideImporterShortcutCommand =>
   DecideImporterShortcutCommand.make({
@@ -189,17 +178,6 @@ const headerDriftCommand = (knobs: Knobs): DecideImporterShortcutCommand =>
     original: originalSite(knobs, [outerOf(knobs, BODY_END)]),
     mutated: mutatedSite(knobs, [factsAt(knobs, 0, BODY_START, BODY_END + knobs.delta, true, knobs.header + 'x')]),
   })
-
-const nestedCommand = (knobs: Knobs): DecideImporterShortcutCommand => {
-  const innerHeader = knobs.header + '-inner'
-  const outer = (bodyEndOffset: number) => outerOf(knobs, bodyEndOffset)
-  const inner = (bodyEndOffset: number) => factsAt(knobs, 1, BODY_START + 1, bodyEndOffset, false, innerHeader)
-  return DecideImporterShortcutCommand.make({
-    compiledElsewhere: false,
-    original: originalSite(knobs, [outer(30), inner(15)]),
-    mutated: mutatedSite(knobs, [outer(30 + knobs.delta), inner(15 + knobs.delta)]),
-  })
-}
 
 interface ClauseCase {
   readonly clause: ShortcutClause
@@ -246,12 +224,101 @@ const holdsRechecked = (
 const holdsSucceeded = (decision: Result.Result<ImporterShortcutDecision, never>): boolean =>
   Result.match(decision, { onFailure: () => false, onSuccess: succeeded })
 
+const TSCONFIG = '/law/tsconfig.json'
+const SITE = '/law/site.ts'
+const TSCONFIG_TEXT = JSON.stringify({
+  compilerOptions: { noEmit: true, target: 'es2022', module: 'esnext', types: [] },
+})
+const tsCompiled = new Map<string, Option.Option<SourceFile>>()
+
+const compileSite = (fileName: string, text: string): Option.Option<SourceFile> => {
+  const api = new API({ fs: createVirtualFileSystem({ [TSCONFIG]: TSCONFIG_TEXT, [fileName]: text }) })
+  const snapshot = api.updateSnapshot({ openProjects: [TSCONFIG] })
+  const sourceFile = Option.flatMap(
+    Option.fromUndefinedOr(snapshot.getProject(TSCONFIG)),
+    (project) => Option.fromUndefinedOr(project.program.getSourceFile(fileName)),
+  )
+  api.close()
+  return sourceFile
+}
+
+const compiledSiteOf = (fileName: string, text: string): Option.Option<SourceFile> => {
+  const key = JSON.stringify([fileName, text])
+  const known = tsCompiled.get(key)
+  if (known !== undefined) return known
+  const sourceFile = compileSite(fileName, text)
+  tsCompiled.set(key, sourceFile)
+  return sourceFile
+}
+
+const readSiteFile = <A>(fileName: string, text: string, read: (sourceFile: SourceFile) => A): Option.Option<A> =>
+  Option.map(compiledSiteOf(fileName, text), read)
+
+const readSite = <A>(text: string, read: (sourceFile: SourceFile) => A): Option.Option<A> =>
+  readSiteFile(SITE, text, read)
+
+const admitsFacts = (facts: EditSiteFacts): boolean =>
+  Result.match(
+    admitImporterShortcut(
+      DecideImporterShortcutCommand.make({ original: facts, mutated: facts, compiledElsewhere: false }),
+    ),
+    {
+      onFailure: () => false,
+      onSuccess: S.is(ShortcutTaken),
+    },
+  )
+
+const EDIT_SHAPES = {
+  function: { header: 'export function f(x: number): number ', tail: '\n' },
+  method: { header: 'export class C {\n  m(x: number): number ', tail: '\n}\n' },
+  arrow: { header: 'export const f = (x: number): number => ', tail: '\n' },
+} as const
+const EditShape = Arbitrary.schema(S.Literals(['function', 'method', 'arrow']))
+type EditShape = 'function' | 'method' | 'arrow'
+const EDIT_BODY = '{\n  return x + 1\n}'
+
+interface EditSiteText {
+  readonly text: string
+  readonly bodyStart: number
+  readonly closingBrace: number
+}
+
+const editSiteOf = (shape: EditShape, later: number): EditSiteText => {
+  const { header, tail } = EDIT_SHAPES[shape]
+  const bodyStart = header.length
+  const later_ = Arr.makeBy(later, (index) => `export function g${index}(): number {\n  return ${index}\n}\n`).join(
+    '',
+  )
+  return {
+    text: header + EDIT_BODY + tail + later_,
+    bodyStart,
+    closingBrace: bodyStart + EDIT_BODY.length - 1,
+  }
+}
+
+const EditOffset = Arbitrary.schema(S.Int.check(S.isBetween({ minimum: 0, maximum: EDIT_BODY.length })))
+
+const editSpanOf = (site: EditSiteText, from: number, to: number): Span => ({
+  start: site.bodyStart + Math.min(from, to),
+  end: site.bodyStart + Math.max(from, to),
+})
+
 describe('admitImporterShortcut', (it) => {
   it.prop(
     '∀case_FirstFailingCheck_≡NamedClauseAndTree',
     {
       of: [CASE_INDEX, OFFSET, KIND, HEADER, DELTA],
       subject: admitImporterShortcut,
+      cover: {
+        originalClause: [
+          (index, _offset, _kind, _header, _delta) => typeof index === 'number' && index < 6,
+          0.05,
+        ],
+        mutatedClause: [
+          (index, _offset, _kind, _header, _delta) => typeof index === 'number' && index >= 6,
+          0.05,
+        ],
+      },
     },
     (subject, [index, offset, kind, header, delta]) => {
       const chosen = CLAUSE_CASES[index]
@@ -261,15 +328,50 @@ describe('admitImporterShortcut', (it) => {
   )
 
   it.prop(
-    '∀knobs_AllChecksHold_≡ShortcutTaken',
-    { of: [OFFSET, KIND, HEADER, DELTA], subject: admitImporterShortcut },
-    (subject, [offset, kind, header, delta]) =>
-      holdsSucceeded(subject(shortcutCommand(knobsOf([offset, kind, header, delta])))),
+    '∀knobs_AllChecksHold_≡ShortcutTakenOnlyWhileTheMutatedMatchSurvives',
+    {
+      of: [OFFSET, KIND, HEADER, DELTA],
+      subject: admitImporterShortcut,
+      cover: {
+        atZeroDelta: [
+          (_offset, _kind, _header, delta) => typeof delta === 'number' && delta === 0,
+          0.05,
+        ],
+        pastZeroDelta: [(_offset, _kind, _header, delta) => typeof delta === 'number' && delta > 0, 0.05],
+      },
+    },
+    (subject, [offset, kind, header, delta]) => {
+      const knobs = knobsOf([offset, kind, header, delta])
+      const allChecksHold = DecideImporterShortcutCommand.make({
+        compiledElsewhere: false,
+        original: originalSite(knobs, [outerOf(knobs, BODY_END)]),
+        mutated: mutatedSite(knobs, [outerOf(knobs, BODY_END + knobs.delta)]),
+      })
+      const mutatedFailsToMatch = DecideImporterShortcutCommand.make({
+        compiledElsewhere: false,
+        original: originalSite(knobs, [outerOf(knobs, BODY_END)]),
+        mutated: mutatedSite(knobs, []),
+      })
+      return Boolean.and(
+        holdsSucceeded(subject(allChecksHold)),
+        holdsRechecked(subject(mutatedFailsToMatch), 'body-dependent-signature', 'mutated'),
+      )
+    },
   )
 
   it.prop(
     '∀knobs_HeaderDiffers_≡RecheckedBodyDependentSignatureOnMutated',
-    { of: [OFFSET, KIND, HEADER, DELTA], subject: admitImporterShortcut },
+    {
+      of: [OFFSET, KIND, HEADER, DELTA],
+      subject: admitImporterShortcut,
+      cover: {
+        atZeroDelta: [
+          (_offset, _kind, _header, delta) => typeof delta === 'number' && delta === 0,
+          0.05,
+        ],
+        pastZeroDelta: [(_offset, _kind, _header, delta) => typeof delta === 'number' && delta > 0, 0.05],
+      },
+    },
     (subject, [offset, kind, header, delta]) =>
       holdsRechecked(
         subject(headerDriftCommand(knobsOf([offset, kind, header, delta]))),
@@ -279,15 +381,55 @@ describe('admitImporterShortcut', (it) => {
   )
 
   it.prop(
-    '∀knobs_SpanInsideUnannotatedInnerInsideAnnotatedOuter_≡ShortcutTaken',
-    { of: [OFFSET, KIND, HEADER, DELTA], subject: admitImporterShortcut },
-    (subject, [offset, kind, header, delta]) =>
-      holdsSucceeded(subject(nestedCommand(knobsOf([offset, kind, header, delta])))),
+    '∀knobs_SpanInsideUnannotatedInnerInsideAnnotatedOuter_≡ShortcutTakenOnlyWhileTheOuterBodyIsIndependent',
+    {
+      of: [OFFSET, KIND, HEADER, DELTA, S.Boolean],
+      subject: admitImporterShortcut,
+      cover: {
+        outerIndependent: [
+          (_offset, _kind, _header, _delta, outerIndependent) =>
+            typeof outerIndependent === 'boolean' && outerIndependent,
+          0.05,
+        ],
+        noOuterCandidate: [
+          (_offset, _kind, _header, _delta, outerIndependent) =>
+            typeof outerIndependent === 'boolean' && !outerIndependent,
+          0.05,
+        ],
+      },
+    },
+    (subject, [offset, kind, header, delta, outerIndependent]) => {
+      if (typeof outerIndependent !== 'boolean') return false
+      const knobs = knobsOf([offset, kind, header, delta])
+      const innerHeader = knobs.header + '-inner'
+      const outer = (bodyEndOffset: number) =>
+        factsAt(knobs, 0, BODY_START, bodyEndOffset, outerIndependent, knobs.header)
+      const inner = (bodyEndOffset: number) => factsAt(knobs, 1, BODY_START + 1, bodyEndOffset, false, innerHeader)
+      const command = DecideImporterShortcutCommand.make({
+        compiledElsewhere: false,
+        original: originalSite(knobs, [outer(30), inner(15)]),
+        mutated: mutatedSite(knobs, [outer(30 + knobs.delta), inner(15 + knobs.delta)]),
+      })
+      const decision = subject(command)
+      return outerIndependent
+        ? holdsSucceeded(decision)
+        : holdsRechecked(decision, 'body-dependent-signature', 'original')
+    },
   )
 
   it.prop(
     '∀knobs_MutatedBodyLengthOffByOne_≡RecheckedOutsideFunctionBodyOnMutated',
-    { of: [OFFSET, KIND, HEADER, DELTA], subject: admitImporterShortcut },
+    {
+      of: [OFFSET, KIND, HEADER, DELTA],
+      subject: admitImporterShortcut,
+      cover: {
+        atZeroDelta: [
+          (_offset, _kind, _header, delta) => typeof delta === 'number' && delta === 0,
+          0.05,
+        ],
+        pastZeroDelta: [(_offset, _kind, _header, delta) => typeof delta === 'number' && delta > 0, 0.05],
+      },
+    },
     (subject, [offset, kind, header, delta]) =>
       holdsRechecked(
         subject(lengthDriftCommand(knobsOf([offset, kind, header, delta]))),
@@ -301,12 +443,96 @@ describe('admitImporterShortcut', (it) => {
     {
       of: [OFFSET, KIND, HEADER, DELTA, S.Literals(BODY_ENDS), S.Boolean],
       subject: admitImporterShortcut,
+      cover: {
+        closingBrace: [
+          (_offset, _kind, _header, _delta, bodyEnd, blockBody) =>
+            typeof bodyEnd === 'string' &&
+            typeof blockBody === 'boolean' &&
+            blockBody &&
+            bodyEnd === 'on-last-character',
+          0.05,
+        ],
+        shortcut: [
+          (_offset, _kind, _header, _delta, bodyEnd, blockBody) =>
+            typeof bodyEnd === 'string' &&
+            typeof blockBody === 'boolean' &&
+            !(blockBody && bodyEnd === 'on-last-character'),
+          0.05,
+        ],
+      },
     },
     (subject, [offset, kind, header, delta, bodyEnd, blockBody]) => {
-      const decision = subject(spanAtBodyEndCommand(knobsOf([offset, kind, header, delta]), bodyEnd, blockBody))
+      const knobs = knobsOf([offset, kind, header, delta])
+      const end = bodyEnd === 'on-last-character' ? SPAN_END : SPAN_END + 1
+      const command = DecideImporterShortcutCommand.make({
+        compiledElsewhere: false,
+        original: originalSite(knobs, [factsAt(knobs, 0, BODY_START, end, true, knobs.header, blockBody)]),
+        mutated: mutatedSite(knobs, [factsAt(knobs, 0, BODY_START, end + knobs.delta, true, knobs.header, blockBody)]),
+      })
+      const decision = subject(command)
       return blockBody && bodyEnd === 'on-last-character'
         ? holdsRechecked(decision, 'outside-function-body', 'original')
         : holdsSucceeded(decision)
+    },
+  )
+
+  it.prop(
+    '∀s_EditSiteFactsOf_≡AdmittedOnlyWhenTheSpanStopsBeforeTheClosingBrace',
+    {
+      of: [EditShape, EditOffset, EditOffset],
+      subject: editSiteFactsOf,
+      cover: {
+        beforeClosingBrace: [
+          (_shape, from, to) =>
+            typeof from === 'number' && typeof to === 'number' && Math.max(from, to) <= EDIT_BODY.length - 1,
+          0.05,
+        ],
+        pastClosingBrace: [
+          (_shape, from, to) =>
+            typeof from === 'number' && typeof to === 'number' && Math.max(from, to) > EDIT_BODY.length - 1,
+          0.05,
+        ],
+      },
+    },
+    (subject, [shape, from, to]) => {
+      const site = editSiteOf(shape, 0)
+      const span = editSpanOf(site, from, to)
+      return Option.exists(
+        readSite(site.text, (sourceFile) => admitsFacts(subject(sourceFile, span, false))),
+        (admitted) => admitted === (span.end <= site.closingBrace),
+      )
+    },
+  )
+
+  it.prop(
+    '∀w_EditSiteFactsOf_≡WideningNeverTurnsARefusalIntoAnAdmit',
+    {
+      of: [EditShape, EditOffset, EditOffset, EditOffset, EditOffset],
+      subject: editSiteFactsOf,
+      cover: {
+        narrowBeforeClosingBrace: [
+          (_shape, from, to, _before, _after) =>
+            typeof from === 'number' && typeof to === 'number' && Math.max(from, to) <= EDIT_BODY.length - 1,
+          0.05,
+        ],
+        narrowPastClosingBrace: [
+          (_shape, from, to, _before, _after) =>
+            typeof from === 'number' && typeof to === 'number' && Math.max(from, to) > EDIT_BODY.length - 1,
+          0.05,
+        ],
+      },
+    },
+    (subject, [shape, from, to, before, after]) => {
+      const site = editSiteOf(shape, 0)
+      const narrow = editSpanOf(site, from, to)
+      const wide = { start: Math.max(0, narrow.start - before), end: Math.min(site.text.length, narrow.end + after) }
+      return Option.exists(
+        readSite(site.text, (sourceFile) => ({
+          narrow: admitsFacts(subject(sourceFile, narrow, false)),
+          wide: admitsFacts(subject(sourceFile, wide, false)),
+        })),
+        (admitted) => Boolean.or(Boolean.not(admitted.wide), admitted.narrow),
+      )
     },
   )
 })
