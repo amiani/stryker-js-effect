@@ -8,8 +8,9 @@ import { effectMutators } from '../provider.ts'
 const fixture = (name: string) => fileURLToPath(new URL(name, import.meta.url))
 const policies = [fixture('policies.ts'), fixture('ordinary.ts')]
 const pipelines = [fixture('pipelines.ts')]
+const resources = [fixture('resources.ts')]
 const names = [...policies, ...pipelines]
-const program = ts.createProgram(names, {
+const program = ts.createProgram([...names, ...resources], {
   target: ts.ScriptTarget.ESNext,
   module: ts.ModuleKind.NodeNext,
   strict: true,
@@ -61,6 +62,54 @@ it('recognizes namespace pipe calls and policies following a change of type', fu
     ['effects/DisableRetry', 'pipe(stream, Stream.runCollect)'],
   ])
 })
+
+it(
+  'skips runtime disposal and changes how long a cache keeps a result, in a form that type-checks',
+  function*({ expect }) {
+    const { mutants } = yield* run(resources)
+    const [name = ''] = resources
+    const text = program.getSourceFile(name)?.text ?? ''
+    const lines = text.split('\n')
+    const at = ({ line, column }: { line: number; column: number }) =>
+      lines.slice(0, line - 1).reduce((offset, current) => offset + current.length + 1, 0) + column - 1
+    const errors = mutants.map(mutant => {
+      const mutated = text.slice(0, at(mutant.location.start)) + mutant.replacement +
+        text.slice(at(mutant.location.end))
+      const host = ts.createCompilerHost(program.getCompilerOptions())
+      const read = host.getSourceFile.bind(host)
+      host.getSourceFile = (file, version, ...rest) =>
+        file === name ? ts.createSourceFile(file, mutated, version) : read(file, version, ...rest)
+      return ts.getPreEmitDiagnostics(ts.createProgram([name], program.getCompilerOptions(), host)).length
+    })
+    yield* expect({ mutants: mutants.map(m => [m.mutatorName, m.replacement]), errors }).toEqual({
+      mutants: [
+        ['effects/SkipFinalizer', 'Promise.resolve()'],
+        ['effects/SkipFinalizer', 'Promise.resolve()'],
+        [
+          'effects/DisableCache',
+          'Cache.make({ lookup: (key: string) => Effect.succeed(key), capacity: 1, timeToLive: 0 })',
+        ],
+        [
+          'effects/CacheForever',
+          'Cache.make({ lookup: (key: string) => Effect.succeed(key), capacity: 1, timeToLive: "Infinity" })',
+        ],
+        [
+          'effects/DisableCache',
+          'Cache.makeWith((key: string) => Effect.succeed(key), { capacity: 1, timeToLive: () => 0 })',
+        ],
+        [
+          'effects/CacheForever',
+          'Cache.makeWith((key: string) => Effect.succeed(key), { capacity: 1, timeToLive: () => "Infinity" })',
+        ],
+        [
+          'effects/DisableCache',
+          'Cache.make({ lookup: (key: string) => Effect.succeed(key), capacity: 1, timeToLive: 0 })',
+        ],
+      ],
+      errors: [0, 0, 0, 0, 0, 0, 0],
+    })
+  },
+)
 
 it('loads each referenced project once from a solution with no files of its own', function*({ expect }) {
   const direct = yield* run(names)

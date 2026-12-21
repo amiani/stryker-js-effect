@@ -17,10 +17,24 @@ const rules = [
     'Effect.map(job, Exit.succeed)',
   ],
   ['SkipFinalizer', 'skip-finalizer', 'Omit the cleanup effect', 'Effect.ensuring(job, cleanup)', 'job'],
+  [
+    'DisableCache',
+    'disable-cache',
+    'Look the value up on every access',
+    'Cache.make({ lookup, capacity, timeToLive })',
+    'Cache.make({ lookup, capacity, timeToLive: 0 })',
+  ],
+  [
+    'CacheForever',
+    'cache-forever',
+    'Keep every lookup result, failures included',
+    'Cache.makeWith(lookup, { capacity, timeToLive })',
+    'Cache.makeWith(lookup, { capacity, timeToLive: () => "Infinity" })',
+  ],
 ] as const
 
 type Rule = typeof rules[number][0]
-type Policy = Exclude<Rule, 'SkipEffect' | 'FailFast'>
+type Policy = Exclude<Rule, 'SkipEffect' | 'FailFast' | 'DisableCache' | 'CacheForever'>
 const policies = new Map<string, Policy>([
   ['retry', 'DisableRetry'],
   ['timeout', 'RemoveTimeout'],
@@ -38,10 +52,16 @@ type Edit =
   | { rule: 'SkipEffect' }
   | { rule: 'FailFast'; exit: string }
   | { rule: 'SkipFinalizer'; release: 1 | 2 }
+  | { rule: 'SkipFinalizer'; dispose: true }
+  | { rule: 'DisableCache' | 'CacheForever'; options: 0 | 1 }
   | { rule: Policy; remove: number | 'wrapper' }
 
 const effectBrand = '~effect/Effect'
 const clientBrand = '~effect/http/HttpClient'
+const runtimeBrand = '~effect/ManagedRuntime'
+
+const isTimeToLive = (property: ts.ObjectLiteralElementLike) =>
+  ts.isPropertyAssignment(property) && ts.isIdentifier(property.name) && property.name.text === 'timeToLive'
 
 function imported(checker: ts.TypeChecker, node: ts.Expression): string | undefined {
   const declaration = checker.getSymbolAtLocation(node)?.declarations?.[0]
@@ -113,6 +133,27 @@ function analyze(file: ts.SourceFile, checker: ts.TypeChecker) {
       })
       return
     }
+    if (
+      ts.isPropertyAccessExpression(callee) && callee.name.text === 'dispose' && !call.arguments.length &&
+      branded(callee.expression, runtimeBrand)
+    ) {
+      record(call, { rule: 'SkipFinalizer', dispose: true })
+      return
+    }
+    if (name === 'effect/Cache/make' || name === 'effect/Cache/makeWith') {
+      const index = name === 'effect/Cache/make' ? 0 : 1
+      const options = call.arguments[index]
+      if (call.arguments.length !== index + 1 || !options || !ts.isObjectLiteralExpression(options)) return
+      if (
+        !options.properties.every(property =>
+          ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)
+        )
+      ) return
+      record(call, { rule: 'DisableCache', options: index })
+      // Without an explicit timeToLive, Cache keeps every result forever already.
+      if (options.properties.some(isTimeToLive)) record(call, { rule: 'CacheForever', options: index })
+      return
+    }
     if (!first) return
     if (
       (name === 'effect/Effect/acquireRelease' || name === 'effect/Effect/acquireUseRelease') &&
@@ -173,6 +214,15 @@ function replacement(node: Node, edit: Edit): Expression | undefined {
     }
   }
   if (node.type !== 'CallExpression') return
+  if ('dispose' in edit) {
+    return {
+      type: 'CallExpression',
+      optional: false,
+      callee: member({ type: 'Identifier', name: 'Promise' }, 'resolve'),
+      arguments: [],
+    }
+  }
+  if ('options' in edit) return cacheReplacement(node, edit)
   const first = node.arguments[0]
   if (!first || first.type === 'SpreadElement') return
   if (edit.rule === 'FailFast') {
@@ -208,6 +258,48 @@ function replacement(node: Node, edit: Edit): Expression | undefined {
     return node.callee.object
   }
   const call: CallExpression = { type: 'CallExpression', callee: node.callee, arguments: args, optional: false }
+  return call
+}
+
+function cacheReplacement(node: CallExpression, edit: { rule: 'DisableCache' | 'CacheForever'; options: 0 | 1 }) {
+  const options = node.arguments[edit.options]
+  if (options?.type !== 'ObjectExpression') return
+  const literal: Expression = edit.rule === 'DisableCache'
+    ? { type: 'Literal', value: 0, raw: '0' }
+    : { type: 'Literal', value: 'Infinity', raw: '"Infinity"' }
+  // makeWith takes a function of the lookup's exit; make takes a duration.
+  const value: Expression = edit.options === 1
+    ? {
+      type: 'ArrowFunctionExpression',
+      id: null,
+      generator: false,
+      async: false,
+      expression: true,
+      params: [],
+      body: literal,
+    }
+    : literal
+  const kept = options.properties.filter(property =>
+    property.type !== 'Property' || property.computed || property.key.type !== 'Identifier' ||
+    property.key.name !== 'timeToLive'
+  )
+  const timeToLive = {
+    type: 'Property',
+    kind: 'init',
+    key: { type: 'Identifier', name: 'timeToLive' },
+    value,
+    method: false,
+    shorthand: false,
+    computed: false,
+  } as const
+  const call: CallExpression = {
+    type: 'CallExpression',
+    callee: node.callee,
+    optional: false,
+    arguments: node.arguments.map((arg, index) =>
+      index === edit.options ? { type: 'ObjectExpression', properties: [...kept, timeToLive] } : arg
+    ),
+  }
   return call
 }
 

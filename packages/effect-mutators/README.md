@@ -4,7 +4,7 @@ This private workspace package is an opt-in plugin for this checkout of the CLI.
 It uses the TypeScript 6 compiler API in the plugin, not in the stock instrumenter.
 The CLI supplies the source snapshot; the provider checks import bindings and
 Effect 4 types and returns ordinary replacement nodes. Loading the provider adds
-its six rules alongside the normal mutators.
+its eight rules alongside the normal mutators.
 
 ## Try it
 
@@ -58,14 +58,16 @@ TypeScript program, use `effectMutators(program, root)` from `provider.ts`.
 
 ## Rules
 
-| Name                     | Fault                                                                                                                                  |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `effects/SkipEffect`     | Skip a standalone delegated yield of an Effect in `gen`, `fn` or `fnUntraced`. Keep yields whose value is used.                        |
-| `effects/DisableRetry`   | Remove `Effect.retry` or `HttpClient.retryTransient`.                                                                                  |
-| `effects/RemoveTimeout`  | Remove `timeout` or `timeoutOrElse`.                                                                                                   |
-| `effects/RemoveRecovery` | Bypass `catch`, `catchTag`, `catchTags` or `catchDefect`.                                                                              |
-| `effects/FailFast`       | Let failures escape `Effect.exit` while preserving the successful Exit wrapper. Requires an in-scope value import of Exit.             |
-| `effects/SkipFinalizer`  | Remove `ensuring`, `onExit` or `onInterrupt`, or replace the release callback of `acquireRelease` or `acquireUseRelease` with a no-op. |
+| Name                     | Fault                                                                                                                                                                                                      |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `effects/SkipEffect`     | Skip a standalone delegated yield of an Effect in `gen`, `fn` or `fnUntraced`. Keep yields whose value is used.                                                                                            |
+| `effects/DisableRetry`   | Remove `Effect.retry` or `HttpClient.retryTransient`.                                                                                                                                                      |
+| `effects/RemoveTimeout`  | Remove `timeout` or `timeoutOrElse`.                                                                                                                                                                       |
+| `effects/RemoveRecovery` | Bypass `catch`, `catchTag`, `catchTags` or `catchDefect`.                                                                                                                                                  |
+| `effects/FailFast`       | Let failures escape `Effect.exit` while preserving the successful Exit wrapper. Requires an in-scope value import of Exit.                                                                                 |
+| `effects/SkipFinalizer`  | Remove `ensuring`, `onExit` or `onInterrupt`, or replace the release callback of `acquireRelease` or `acquireUseRelease` with a no-op. Replace `dispose()` on a `ManagedRuntime` with `Promise.resolve()`. |
+| `effects/DisableCache`   | Set the `timeToLive` of `Cache.make` or `Cache.makeWith` to zero, so each access looks the value up again.                                                                                                 |
+| `effects/CacheForever`   | Keep every result of a cache with an explicit `timeToLive`, failures included. A cache without one keeps every result already.                                                                             |
 
 Selectively disable rules by name with `mutator.excludedMutations`. Wrapper
 removal covers direct calls and individual steps of `.pipe`, imported `pipe`,
@@ -80,3 +82,17 @@ Use a TypeScript checker as well: the provider identifies mutation sites, it
 does **not** typecheck every replacement. For example, bypassing recovery can
 widen a service's error type beyond its declared contract. Do not count an
 invalid replacement as a missing test.
+
+Turn off `noUnusedLocals` and `noUnusedParameters` in the tsconfig the checker
+uses. A replacement can leave an import, local or parameter unused; for example,
+replacing a cache's `timeToLive` function can drop the only use of `Exit`. With
+those checks on, the checker reports a mutant that runs correctly as a compile
+error. A config that extends the project's is enough; point `tsconfigFile` and
+`fromTsConfig` at it:
+
+```json
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "noUnusedLocals": false, "noUnusedParameters": false }
+}
+```
