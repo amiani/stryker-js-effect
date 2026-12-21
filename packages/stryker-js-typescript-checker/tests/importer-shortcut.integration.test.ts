@@ -74,6 +74,14 @@ interface Fixture {
   readonly files: ReadonlyArray<string>
 }
 
+const DIRTY_PROJECT: Fixture = { directory: 'diagnostic-baseline', files: ['source.js', 'consumer.js'] }
+
+const BASELINE_EDITS: readonly Edit[] = [
+  { id: AE1, file: 'source.js', target: '12', replacement: '12345' },
+  { id: AE2, file: 'source.js', target: '12', replacement: "'new'" },
+  { id: AE3, file: 'source.js', target: "'old'", replacement: 'false' },
+]
+
 const SINGLE_PROJECT: Fixture = {
   directory: 'importer-shortcut',
   files: [
@@ -252,7 +260,7 @@ const checkedWith = (
     ).pipe(Effect.orDie)
     return yield* Effect.gen(function*() {
       const runtime = yield* CheckerRuntime
-      const checker = yield* runtime.checker.pipe(Effect.orDie)
+      const checker = yield* runtime.checker.pipe(Effect.catch(Effect.failCause))
       const perCall = yield* Effect.forEach(wiresPerCall, (wires) => checker.check([...wires]))
       const results = Arr.reduce(
         perCall,
@@ -293,7 +301,7 @@ const refusedWith = (cause: string, tag: string, code: string, nextAction: strin
   cause.startsWith(`${tag}: typescript checker (${code}): `) && cause.includes(`. ${nextAction}\n`)
 
 const INVALID_OPTIONS_NEXT_ACTION =
-  "Set typescriptChecker.importerCheck to 'location-rule' or 'always', or remove it, and remove every other key from the typescriptChecker block"
+  "Use only importerCheck ('location-rule' or 'always') and baseline ('reject' or 'compare') in the TypeScript checker options"
 const DUPLICATE_IDS_NEXT_ACTION = 'Send each mutant id once per check call'
 
 const duplicateOutcomeOf = (
@@ -438,6 +446,39 @@ Feature('Skipping importer re-checks for edits inside a function body', { timeou
     'real tsgo checks fixture files on disk with the importer shortcut on and off, and the trace observation window reads spans back from an OpenTelemetry exporter that schedules its export on a real timer',
   )
   .body(({ scenario }) => {
+    scenario(
+      'An existing error blocks a strict run but does not hide a new importer error in comparison mode',
+      Gherkin.Do.pipe(
+        When('a project already has the same error in the source and consumer')(
+          'strict',
+          () =>
+            checkedWith(DIRTY_PROJECT, [BASELINE_EDITS], {}).pipe(Effect.match({
+              onFailure: (failure) => failure.cause.includes('DryRunCompileErrors'),
+              onSuccess: () => false,
+            })),
+        ),
+        When('an edit shifts the old error, breaks the consumer, or changes the existing error')(
+          'compared',
+          () =>
+            checkedWith(DIRTY_PROJECT, [BASELINE_EDITS], { typescriptChecker: { baseline: 'compare' } }).pipe(
+              Effect.orDie,
+            ),
+        ),
+        Then('only errors introduced by the current edit are reported')((s, expect) =>
+          expect({
+            refused: s.strict,
+            outcomes: BASELINE_EDITS.map(({ id }) =>
+              Option.match(HashMap.get(s.compared.results, id), {
+                onNone: () => 'missing',
+                onSome: (result) =>
+                  result.status === 'compileError' ? blamedFilesOf(DIRTY_PROJECT)(result) : result.status,
+              })
+            ),
+          }).toEqual({ refused: true, outcomes: ['passed', ['consumer.js'], ['source.js']] })
+        ),
+      ),
+    )
+
     scenario(
       'Every Soundness Rule case gets the same verdicts with the shortcut on and off, a set accessor body takes it, and a constructor body never does',
       Gherkin.Do.pipe(

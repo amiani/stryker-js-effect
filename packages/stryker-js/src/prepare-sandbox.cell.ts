@@ -5,6 +5,7 @@ import type { Options } from '@systemfsoftware/stryker-js-plugin-interface'
 import * as Boolean from 'effect/Boolean'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as HashSet from 'effect/HashSet'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import type { PlatformError } from 'effect/PlatformError'
@@ -49,22 +50,34 @@ const makeDisableTypeChecksPreprocessor = (options: Options.StrykerOptions, regi
     return withPreprocessedFiles(project, updates)
   })
 
+interface TsconfigWalk {
+  readonly project: Project
+  readonly scheduled: HashSet.HashSet<string>
+}
+
 const rewriteTsconfigTree = (
-  project: Project,
+  walk: TsconfigWalk,
   fileName: string,
   basePath: string,
-): Effect.Effect<Project, PlatformError | StrykerError, Path.Path | ProjectFiles> =>
-  Effect.flatMap(sandboxTsconfigCell.run({ project, fileName, basePath }), ({ rewritten, follow }) =>
-    Effect.map(
-      Effect.reduce(follow, () => project, (current, followed) => rewriteTsconfigTree(current, followed, basePath)),
-      (followedProject) => withPreprocessedFiles(followedProject, Option.toArray(rewritten)),
-    ))
+): Effect.Effect<TsconfigWalk, PlatformError | StrykerError, Path.Path | ProjectFiles> =>
+  Effect.gen(function*() {
+    const { rewritten, follow } = yield* sandboxTsconfigCell.run({ project: walk.project, fileName, basePath })
+    // Schedule before descending: a referenced package can extend its own solution.
+    const children = HashSet.difference(HashSet.fromIterable(follow), walk.scheduled)
+    const next = {
+      project: withPreprocessedFiles(walk.project, Option.toArray(rewritten)),
+      scheduled: HashSet.union(walk.scheduled, children),
+    }
+    return yield* Effect.reduce(children, () => next, (current, child) => rewriteTsconfigTree(current, child, basePath))
+  })
 
 const makeTSConfigPreprocessor = (options: Options.StrykerOptions, basePath: string): FilePreprocessor => (project) =>
-  Effect.flatMap(
-    Path.Path,
-    (pathService) => rewriteTsconfigTree(project, pathService.resolve(options.tsconfigFile), basePath),
-  )
+  Effect.gen(function*() {
+    const pathService = yield* Path.Path
+    const root = pathService.resolve(options.tsconfigFile)
+    const result = yield* rewriteTsconfigTree({ project, scheduled: HashSet.make(root) }, root, basePath)
+    return result.project
+  })
 
 const preprocess = (spec: SandboxSpec, preprocessors: readonly FilePreprocessor[]) =>
   Effect.reduce(preprocessors, () => spec.project, (current, preprocessor) => preprocessor(current)).pipe(

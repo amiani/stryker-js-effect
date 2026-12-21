@@ -11,6 +11,12 @@
       "type": "object",
       "default": {},
       "properties": {
+        "baseline": {
+          "description": "Reject an invalid project by default, or compare each mutant with the original semantic diagnostics.",
+          "type": "string",
+          "enum": ["reject", "compare"],
+          "default": "reject"
+        },
         "importerCheck": {
           "description": "When a mutant compiles in its own file, `location-rule` skips re-checking the files that import it if the edit sits inside a function body whose signature does not depend on that body, and checks such mutants from different files in one snapshot update. `always` re-checks importers for every such mutant and checks one mutant per update.",
           "type": "string",

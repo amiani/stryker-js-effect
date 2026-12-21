@@ -1,0 +1,7 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": { "composite": true, "noEmit": false, "rootDir": "..", "emitDeclarationOnly": true },
+  "files": ["../policies.ts"],
+  "include": [],
+  "references": [{ "path": "./shared" }]
+}

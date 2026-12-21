@@ -5,6 +5,7 @@ import { MutatorName } from './Mutant.schema.js'
 import { Definition, Example, Id, Provider, Tier } from './MutatorCatalog.schema.js'
 
 export interface MutatorContext {
+  readonly source?: { readonly fileName: string; readonly text: string }
   readonly parent: Node | undefined
   readonly grandParent: Node | undefined
   readonly ancestors: readonly Node[]

@@ -58,7 +58,7 @@ const ROOT_TSCONFIG = [
 
 const BASE_TSCONFIG = '{ "files": ["../shared/types.d.ts", "src/env.d.ts"] }\n'
 
-const PACKAGE_TSCONFIG = '{ "include": ["src", "../../../vendor/**"] }\n'
+const PACKAGE_TSCONFIG = '{ "extends": "../../tsconfig.json", "include": ["src", "../../../vendor/**"] }\n'
 
 const UNPARSABLE_TSCONFIG = '{ "include": ["../shared/**"\n'
 
@@ -90,7 +90,15 @@ const WRITTEN_ROOT = [
 const WRITTEN_BASE = ['{', '  "files": [', '    "../../../shared/types.d.ts",', '    "src/env.d.ts"', '  ]', '}']
   .join('\n')
 
-const WRITTEN_PACKAGE = ['{', '  "include": [', '    "src",', '    "../../../../../vendor/**"', '  ]', '}'].join('\n')
+const WRITTEN_PACKAGE = [
+  '{',
+  '  "extends": "../../tsconfig.json",',
+  '  "include": [',
+  '    "src",',
+  '    "../../../../../vendor/**"',
+  '  ]',
+  '}',
+].join('\n')
 
 const TSCONFIG_TREE: FixtureFiles = {
   'src/math.ts': SOURCE,
@@ -229,7 +237,7 @@ Feature('Pointing the tsconfig files a mutation run copies into its sandbox back
     scenario(
       'Entries that leave the project move two levels up and every followed tsconfig is rewritten',
       Gherkin.Do.pipe(
-        Given('a tsconfig that extends one file and references one package inside the project')(
+        Given('a solution that extends a base and references a package which extends the solution')(
           'project',
           () => writeProject(TSCONFIG_TREE),
         ),

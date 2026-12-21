@@ -273,6 +273,7 @@ function replaceFirstMatch(path: TraversePath, original: Node, replacement: Node
 }
 
 export interface MutatorContext {
+  readonly source?: { readonly fileName: string; readonly text: string }
   readonly parent: Node | undefined
   readonly grandParent: Node | undefined
   readonly ancestors: readonly Node[]

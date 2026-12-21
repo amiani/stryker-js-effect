@@ -763,6 +763,7 @@ interface InstrumentationPlan {
 }
 
 interface PlacementContext {
+  readonly source: { readonly fileName: string; readonly text: string }
   readonly fileName: string
   readonly lineStarts: LineStarts
   readonly mutateDescription: MutateDescription
@@ -1010,7 +1011,7 @@ const mutablesFor = (
   context: PlacementContext,
 ): readonly MutableCandidate[] => {
   const ancestors = ancestorsOfFrame(frame)
-  const mutatorContext = toMutatorContext(ancestors, context.mutantSetPolicy)
+  const mutatorContext = { ...toMutatorContext(ancestors, context.mutantSetPolicy), source: context.source }
   const replacements = context.mutatorEntries.flatMap(([mutatorName, mutate]) =>
     [...mutate(frame.node, mutatorContext)].map((replacement) => ({ mutatorName, replacement }))
   )
@@ -1466,6 +1467,7 @@ const transformScriptDataFirst: AstTransformer<ScriptAst> = Effect.fn(
 
     const context: PlacementContext = {
       fileName: originFileName,
+      source: { fileName: originFileName, text: rawContent },
       lineStarts,
       mutateDescription,
       offset: offset ?? MUTATION_OFFSET,

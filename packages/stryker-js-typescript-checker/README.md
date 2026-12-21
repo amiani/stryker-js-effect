@@ -29,16 +29,20 @@ pnpm add -D @systemfsoftware/stryker-js-typescript-checker typescript
 import { defineConfig } from '@systemfsoftware/stryker-js/config'
 
 export default defineConfig({
-  checkers: ['typescript'],
-  plugins: ['@systemfsoftware/stryker-js-typescript-checker'],
-  // Optional custom tsconfig path (defaults to tsconfig.json)
-  // tsConfigFile: 'tsconfig.build.json',
+  checkers: [{ plugin: import.meta.resolve('@systemfsoftware/stryker-js-typescript-checker') }],
+  tsconfigFile: 'tsconfig.json',
 })
 ```
 
 ## Options
 
-Options go in a `typescriptChecker` block of the Stryker config. A key the block does not define, or a value it does not accept, fails the check with `invalid-checker-options`.
+Put checker options on the checker entry as shown below. They take precedence over the top-level `typescriptChecker` block used by the in-process runtime. Unknown keys or invalid values fail with `invalid-checker-options`.
+
+### `baseline`
+
+`'reject'` (default) stops on an invalid original program. `'compare'` permits existing semantic errors attached to source files. Configuration, syntax and file-less diagnostics still stop the run. Use the normal copied sandbox, not in-place instrumentation: the checker must read the original sources throughout the run.
+
+If errors are present, comparison mode checks one edit per snapshot, including all projects and consumers, instead of taking the importer shortcut. It matches errors by project, file, span, code, message chain and related information, accounting for text shifted by the edit. Each old error cancels only one matching diagnostic. An error touching replaced text is conservatively counted as a compile error. A clean baseline retains the normal fast path.
 
 ### `importerCheck`
 
@@ -58,15 +62,16 @@ All five must hold before and after the edit, and the function's header (everyth
 
 ```ts
 export default defineConfig({
-  checkers: ['typescript'],
-  plugins: ['@systemfsoftware/stryker-js-typescript-checker'],
-  typescriptChecker: { importerCheck: 'always' },
+  checkers: [{
+    plugin: import.meta.resolve('@systemfsoftware/stryker-js-typescript-checker'),
+    options: { importerCheck: 'always', baseline: 'compare' },
+  }],
 })
 ```
 
 ## In-process runtime (`./runtime`)
 
-The default entry is the worker plugin Stryker loads from `plugins`, and that is all a normal setup needs. Tooling that drives the compiler itself — for example an oracle that instruments a project and hands the mutants to the real checker — can import the in-process runtime from the `./runtime` subpath instead:
+The default entry is the worker plugin Stryker loads from `checkers`, and that is all a normal setup needs. Tooling that drives the compiler itself — for example an oracle that instruments a project and hands the mutants to the real checker — can import the in-process runtime from the `./runtime` subpath instead:
 
 ```ts
 import {

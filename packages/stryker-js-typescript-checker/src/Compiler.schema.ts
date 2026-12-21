@@ -100,7 +100,7 @@ export class InvalidCheckerOptions
 {
   readonly code = 'invalid-checker-options' as const
   readonly nextAction =
-    "Set typescriptChecker.importerCheck to 'location-rule' or 'always', or remove it, and remove every other key from the typescriptChecker block"
+    "Use only importerCheck ('location-rule' or 'always') and baseline ('reject' or 'compare') in the TypeScript checker options"
 
   override get message(): string {
     return `typescript checker (${this.code}): the typescriptChecker options are invalid: ${this.detail}. ${this.nextAction}`

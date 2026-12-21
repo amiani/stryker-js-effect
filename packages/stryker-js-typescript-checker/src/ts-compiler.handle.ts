@@ -35,13 +35,7 @@ import type { FileSystem as TSFileSystem } from 'typescript/unstable/fs'
 
 import { admitImporterShortcut } from './admit-importer-shortcut.workflow.js'
 import { captureAliasSpecifier } from './capture-alias-specifier.workflow.js'
-import {
-  type ImporterCheck,
-  importerCheckOf,
-  readsEditSites,
-  TypescriptCheckerBlock,
-  UndecodedCheckerBlock,
-} from './Checker.schema.js'
+import { type ImporterCheck, importerCheckOf, readsEditSites, TypescriptCheckerBlock } from './Checker.schema.js'
 import {
   CaptureAliasSpecifierCommand,
   ConcludeSharedRoundCommand,
@@ -78,6 +72,7 @@ import {
   UnsupportedTypeScriptVersionError,
 } from './Compiler.schema.js'
 import { concludeSharedRound } from './conclude-shared-round.workflow.js'
+import { introducedErrors } from './diagnostic-baseline.js'
 import { type EditSiteFacts, editSiteFactsOf, fileFactsOf, type Span } from './edit-site.schema.js'
 import { groupMutants } from './group-mutants.workflow.js'
 import { identifyProgram as identifyProgramWorkflow, IdentifyProgramCommand } from './identify-program.workflow.js'
@@ -143,6 +138,7 @@ interface SourceFileEntry {
 type SourceFiles = HashMap.HashMap<string, SourceFileEntry>
 
 interface CompilerState {
+  readonly baseline: HashMap.HashMap<string, readonly Diagnostic[]>
   readonly api: API | undefined
   readonly snapshot: Snapshot | undefined
   readonly sourceFiles: SourceFiles
@@ -215,6 +211,7 @@ export const make: {
     const files = makeTSFiles(services.host)
     const tsconfigFile = normalizeFileName(options.tsconfigFile)
     const state = yield* SynchronizedRef.make<CompilerState>({
+      baseline: HashMap.empty(),
       api: undefined,
       snapshot: undefined,
       sourceFiles: HashMap.empty(),
@@ -313,8 +310,11 @@ const canonicalJsonOf = (value: JsonValue): string =>
     onSome: (array) => `[${Arr.map(array, canonicalJsonOf).join(',')}]`,
   })
 
+const checkerBlockOf = (options: Options.StrykerOptions) =>
+  Option.getOrElse(Option.fromUndefinedOr(options.checkers[0]?.options), () => options['typescriptChecker'])
+
 const checkerOptionsJsonOf = (options: Options.StrykerOptions): Effect.Effect<string, CompilerError> =>
-  Option.match(Option.fromUndefinedOr(options['typescriptChecker']), {
+  Option.match(Option.fromUndefinedOr(checkerBlockOf(options)), {
     onNone: () => Effect.succeed('{}'),
     onSome: (configured) =>
       Result.match(S.decodeUnknownResult(S.Json)(configured), {
@@ -1330,6 +1330,7 @@ export const init = Effect.fn(SpanTaxonomy.Spans.typescriptCheckerCompilerInit.n
   const tsconfigFile = normalizeFileName(rt.pathService.resolve(rt.options.tsconfigFile))
   yield* SynchronizedRef.update(rt.state, (prev) => ({
     ...prev,
+    baseline: HashMap.empty(),
     tsconfigFile,
     allTSConfigFiles: HashSet.fromIterable([tsconfigFile]),
   }))
@@ -1363,7 +1364,7 @@ export const init = Effect.fn(SpanTaxonomy.Spans.typescriptCheckerCompilerInit.n
   yield* SynchronizedRef.update(rt.state, (prev) => ({ ...prev, api, snapshot }))
   const programs = yield* programsOf(rt)
   yield* buildGraph(rt, programs)
-  return yield* dryRunDiagnostics(programs)
+  return yield* dryRunDiagnostics(rt)
 })
 
 const semanticDiagnosticsOf = Effect.fnUntraced(function*(
@@ -1410,19 +1411,51 @@ const programWideDiagnosticsOf = (program: Program): Effect.Effect<readonly Diag
     ([config, programWide]) => [...config, ...programWide],
   )
 
+const blockingErrors = (program: Program) =>
+  Effect.map(
+    Effect.all([programWideDiagnosticsOf(program), Effect.promise(() => program.getSyntacticDiagnostics())]),
+    ([wide, syntax]) => errorDiagnosticsOf([...wide, ...syntax]),
+  )
+
 const wholeProgramDiagnosticsOf = (program: Program): Effect.Effect<readonly Diagnostic[]> =>
   Effect.all(
     [programWideDiagnosticsOf(program), Effect.promise(() => program.getSemanticDiagnostics())],
     { concurrency: 2 },
   ).pipe(Effect.map(([programWide, semantic]) => [...semantic, ...programWide]))
 
+const projectDiagnostics = Effect.fnUntraced(function*(project: Project) {
+  const blocking = yield* blockingErrors(project.program)
+  const semantic = errorDiagnosticsOf(yield* Effect.promise(() => project.program.getSemanticDiagnostics()))
+  return { key: configKeyOf(project), semantic, blocking }
+})
+
+const compareRequested = (options: Options.StrykerOptions) =>
+  Effect.map(checkerSettings(options), (block) => block?.baseline === 'compare')
+
 const dryRunDiagnostics = Effect.fn(SpanTaxonomy.Spans.typescriptCheckerCompilerDryRun.name)(function*(
-  programs: ReadonlyArray<Program>,
+  rt: TSCompilerRuntime,
 ) {
-  yield* Effect.annotateCurrentSpan({ 'typescript.projects.count': programs.length })
-  return errorDiagnosticsOf(
-    Arr.flatten(yield* Effect.forEach(programs, (program) => wholeProgramDiagnosticsOf(program))),
-  )
+  const projects = yield* projectsOf(rt)
+  yield* Effect.annotateCurrentSpan({ 'typescript.projects.count': projects.length })
+  const baseline = yield* Effect.forEach(projects, projectDiagnostics)
+  const fatal = baseline.flatMap(({ blocking, semantic }) => [
+    ...blocking,
+    ...semantic.filter((error) => Boolean.or(error.fileName === undefined, error.fileName === '')),
+  ])
+  const errors = baseline.flatMap(({ semantic }) => semantic)
+  if (Boolean.or(fatal.length > 0, errors.length === 0)) return fatal
+  return yield* Boolean.match(yield* compareRequested(rt.options), {
+    onFalse: () => Effect.succeed(errors),
+    onTrue: () =>
+      Effect.gen(function*() {
+        yield* SynchronizedRef.update(rt.state, (prev) => ({
+          ...prev,
+          baseline: HashMap.fromIterable(baseline.map(({ key, semantic }) => [key, semantic] as const)),
+        }))
+        yield* Effect.annotateCurrentSpan('typescript.baseline.errors', errors.length)
+        return []
+      }),
+  })
 })
 
 const errorDiagnosticsOf = (diagnostics: readonly Diagnostic[]): readonly Diagnostic[] =>
@@ -1895,18 +1928,12 @@ if (import.meta.vitest !== void 0) {
   )
 }
 
-const readCheckerBlock = S.decodeUnknownEffect(UndecodedCheckerBlock)
 const decodeCheckerBlock = S.decodeUnknownEffect(S.UndefinedOr(TypescriptCheckerBlock), { onExcessProperty: 'error' })
 
-const importerCheckOfOptions = (
-  options: Options.StrykerOptions,
-): Effect.Effect<ImporterCheck, InvalidCheckerOptions> =>
-  readCheckerBlock(options).pipe(
-    Effect.flatMap(({ typescriptChecker }) => decodeCheckerBlock(typescriptChecker)),
-    Effect.mapBoth({
-      onFailure: (issue) => InvalidCheckerOptions.make({ detail: issue.message }),
-      onSuccess: (typescriptChecker) => importerCheckOf(typescriptChecker === undefined ? {} : { typescriptChecker }),
-    }),
+const checkerSettings = (options: Options.StrykerOptions) =>
+  Effect.mapError(
+    decodeCheckerBlock(checkerBlockOf(options)),
+    (issue) => InvalidCheckerOptions.make({ detail: issue.message }),
   )
 
 type Mutant = Checker.CheckerMutantWire
@@ -2070,6 +2097,27 @@ const decidedOutcomeOf = (
     (diagnostics) => renderedOf(ctx, mutant, diagnostics, decision),
   )
 
+const compareBaseline = Effect.fnUntraced(function*(
+  ctx: CallContext,
+  mutant: Mutant,
+  fileName: string,
+  file: Option.Option<ScriptFile>,
+  applied: string,
+) {
+  const span = yield* Effect.fromOption(
+    Option.flatMap(file, (script) => spanOf(script, mutant)),
+    () => CompilerFailed.make({ reason: 'mutant-outside-file', subject: fileName }),
+  )
+  const edit = { ...span, fileName, delta: applied.length - (span.end - span.start) }
+  const projects = yield* projectsOf(ctx.rt)
+  const results = yield* Effect.forEach(projects, projectDiagnostics)
+  const errors = results.flatMap(({ key, blocking, semantic }) => {
+    const baseline = Option.getOrElse(HashMap.get(ctx.state.baseline, key), () => [])
+    return [...blocking, ...introducedErrors({ baseline, current: semantic, edit })]
+  })
+  return yield* renderedOf(ctx, mutant, errors, Option.none())
+})
+
 const soloOutcomeOf = (ctx: CallContext, mutant: Mutant, previous: ReadonlyArray<Mutant>) =>
   Effect.gen(function*() {
     yield* ctx.steps.resetMutatedFiles(previous)
@@ -2083,7 +2131,9 @@ const soloOutcomeOf = (ctx: CallContext, mutant: Mutant, previous: ReadonlyArray
       onTrue: () => Effect.void,
       onFalse: () => ctx.steps.parenthesizedSplice(mutant, fileName, changedFiles),
     })
-    const decision = yield* decisionAfterApplyOf(ctx, mutant, fileName, appliedOf(mutant, held))
+    const applied = appliedOf(mutant, held)
+    if (HashMap.size(ctx.state.baseline) > 0) return yield* compareBaseline(ctx, mutant, fileName, file, applied)
+    const decision = yield* decisionAfterApplyOf(ctx, mutant, fileName, applied)
     return yield* decidedOutcomeOf(ctx, mutant, fileName, decision)
   })
 
@@ -2260,7 +2310,9 @@ export const check: {
     })
     yield* Ref.set(rt.tally, emptyTally)
     const state = yield* SynchronizedRef.get(rt.state)
-    const mode = yield* importerCheckOfOptions(rt.options)
+    const typescriptChecker = yield* checkerSettings(rt.options)
+    // The baseline comparison checks the whole snapshot, so no unrelated edits may share it.
+    const mode = HashMap.size(state.baseline) > 0 ? 'always' : importerCheckOf({ typescriptChecker })
     yield* steps.resetMutatedFiles(state.lastMutants)
     yield* steps.refreshSnapshot(Arr.dedupe([...state.lastMutatedFileNames, ...fileNamesOf(steps, mutants)]))
     const originals = yield* originalsOf(steps, mode, mutants)

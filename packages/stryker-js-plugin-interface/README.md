@@ -131,6 +131,11 @@ PascalCase mutator name whose prefix is the provider that owns it: the stock
 authored prose, `examples` carries at least one before/after pair, and
 `implementation` is the `(node, context) => Iterable<Node>` the instrumenter
 runs, with `MutatorContext` carrying the parent, grandparent and ancestor nodes.
+The instrumenter also supplies `context.source` with the parsed script's
+`fileName` and original `text`. The object is shared across visits to one script.
+Check that text against the compiler snapshot before using node offsets; a
+framework may supply an embedded script rather than the whole file. See the
+[typed Effect provider](../effect-mutators/README.md).
 
 The catalog is refined where it is declared: a duplicated id or name, a provider
 that does not own a name, an entry with no examples, and an example whose
