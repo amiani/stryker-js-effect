@@ -8,6 +8,7 @@ import {
   exitOf,
   jsProjectFiles,
   logFile,
+  reportedSourcesOf,
   runCounted,
   scratchDirectory,
   statusesOf,
@@ -68,6 +69,7 @@ const observedRun = Effect.scoped(Effect.gen(function*() {
     duringRun: yield* textAt(snapshot, MUTATED),
     backups: yield* Effect.forEach(backups, (backup) => textAt(snapshot, '.stryker-tmp', backup, MUTATED)),
     afterRun: yield* textAt(root, MUTATED),
+    reported: (yield* reportedSourcesOf(root))[MUTATED],
   }
 })).pipe(Effect.orDie)
 
@@ -100,7 +102,9 @@ Feature('Mutating a project in place')
           'observed',
           () => observedRun,
         ),
-        Then('the file was instrumented during the run, while its backup and the file afterwards are the original')(
+        Then(
+          'the file was instrumented during the run, while its backup, its report and the file afterwards hold the original',
+        )(
           (s, expect) =>
             expect({
               exit: exitOf(s.observed.run),
@@ -108,12 +112,15 @@ Feature('Mutating a project in place')
               instrumentedDuringRun: s.observed.duringRun !== s.original,
               backups: s.observed.backups,
               afterRun: s.observed.afterRun,
+              reported: s.observed.reported,
             }).toEqual({
               exit: 0,
               statuses: ['Killed', 'NoCoverage'],
               instrumentedDuringRun: true,
               backups: [s.original],
               afterRun: s.original,
+              // The report holds the text the instrumenter parsed; a UTF-8 decoder drops the byte order mark.
+              reported: s.original.slice(UTF8_BOM.length),
             }),
         ),
       ),

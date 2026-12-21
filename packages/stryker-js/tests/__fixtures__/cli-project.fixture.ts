@@ -228,6 +228,24 @@ export const scoredMutantsOf = (
     })
   })
 
+export const reportedSourcesOf = (
+  root: string,
+): Effect.Effect<Readonly<Record<string, string>>, never, FileSystem.FileSystem | Path.Path> =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const text = yield* fs.readFileString(path.join(root, REPORT_FILE)).pipe(Effect.orElseSucceed(() => ''))
+    return Option.match(decodeReport(text), {
+      onNone: () => ({}),
+      onSome: (report) =>
+        Object.fromEntries(
+          Object.entries(report.files).map((
+            [file, result],
+          ) => [path.isAbsolute(file) ? path.relative(root, file) : file, result.source]),
+        ),
+    })
+  })
+
 export const lineCountOf = (file: string): Effect.Effect<number, never, FileSystem.FileSystem> =>
   Effect.flatMap(FileSystem.FileSystem, (fs) =>
     fs.readFileString(file).pipe(

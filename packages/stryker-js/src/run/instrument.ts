@@ -9,7 +9,7 @@ import * as Queue from 'effect/Queue'
 import * as Result from 'effect/Result'
 
 import { ProjectFiles } from '../project-files.service.js'
-import type { Project, ProjectFile } from '../Project.schema.js'
+import { type Project, type ProjectFile, withPreprocessedFiles } from '../Project.schema.js'
 import { withPhaseSpan } from '../reporter-stream.service.js'
 import { RunEvents } from '../run-events.service.js'
 import { StageError } from '../Run.schema.js'
@@ -81,6 +81,18 @@ const withInstrumentedFiles = (
       ),
   )
 
+// Mutant locations index the text the instrumenter parsed. Keep that text so later reads, such as the report,
+// do not depend on what is on disk once an in-place run has rewritten the file.
+const withParsedOriginals = (project: Project, read: ReadonlyArray<readonly [ProjectFile, string]>): Project =>
+  withPreprocessedFiles(
+    project,
+    Array.filterMap(read, ([file, content]) =>
+      Option.match(Option.fromUndefinedOr(file.originalContent), {
+        onNone: () => Result.succeed({ ...file, originalContent: content }),
+        onSome: () => Result.failVoid,
+      })),
+  )
+
 const instrumentWith = (
   command: PrepareForInstrument,
   filesToMutate: ReadonlyArray<Instrument.File>,
@@ -122,20 +134,18 @@ export const instrumentFiles = Effect.fnUntraced(function*(
   ProjectFiles
 > {
   const files = yield* ProjectFiles
-  const filesToMutate = yield* Effect.map(
-    files.readAll(command.project.filesToMutate.values()),
-    (readFiles) => readFiles.map(([file, content]) => ({ content, mutate: file.mutate, name: file.name })),
-  ).pipe(
+  const readFiles = yield* files.readAll(command.project.filesToMutate.values()).pipe(
     Effect.mapError((cause) =>
       StageError.make({ stage: 'instrument', reason: 'Failed to read files to mutate', cause })
     ),
   )
+  const filesToMutate = readFiles.map(([file, content]) => ({ content, mutate: file.mutate, name: file.name }))
   const instrumentResult = yield* instrumentSources(command, filesToMutate)
 
   return {
     filesToMutate,
     instrumentResult,
-    instrumentedProject: withInstrumentedFiles(command.project, instrumentResult.files),
+    instrumentedProject: withInstrumentedFiles(withParsedOriginals(command.project, readFiles), instrumentResult.files),
   }
 })
 
